@@ -65,6 +65,8 @@ def fmt_currency(val):
         val = float(val)
     except (ValueError, TypeError):
         return "$0"
+    if math.isnan(val) or math.isinf(val):
+        return "—"
     if abs(val) < 0.005:
         val = 0.0
     neg = val < 0
@@ -81,12 +83,16 @@ def fmt_num(val, dec=2):
         val = float(val)
     except (ValueError, TypeError):
         return "0"
+    if math.isnan(val) or math.isinf(val):
+        return "—"
     if abs(val - round(val)) < 1e-7:
         return f"{int(round(val)):,}".replace(",", ".")
     return f"{val:,.{dec}f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 def pct(dec_rate, d=4):
+    if dec_rate is None or (isinstance(dec_rate, float) and (math.isnan(dec_rate) or math.isinf(dec_rate))):
+        return "—"
     return f"{dec_rate*100:.{d}f}%".replace(".", ",")
 
 
@@ -351,6 +357,7 @@ modulo = st.sidebar.radio(
         "8. Calculadoras Especializadas y Simuladores",
         "9. Presupuesto de Producción, Compras y Costos",
         "10. Control Presupuestario y Desviaciones",
+        "11. Financiamiento y Capital de Trabajo",
     ],
 )
 st.sidebar.markdown("---")
@@ -1322,8 +1329,9 @@ if modulo == "10. Control Presupuestario y Desviaciones":
     st.header("Control Presupuestario y Análisis de Desviaciones")
     st.caption("Desviación = Real − Presupuesto · % Desviación = Desviación / Presupuesto. "
                "En gastos y costos, gastar más de lo presupuestado es Desfavorable (D); en ingresos, vender más es Favorable (F).")
-    t1, t2, t3, t4, t5 = st.tabs(["📋 Desviaciones por partida", "📐 Presupuesto flexible",
-                                  "💵 Ingresos (precio y volumen)", "🧱 Costos directos (MD y MOD)", "🏭 CIF"])
+    t1, t2, t6, t3, t4, t5 = st.tabs(["📋 Desviaciones por partida", "📐 Presupuesto flexible",
+                                      "🧩 Flexible multiproducto", "💵 Ingresos (precio y volumen)",
+                                      "🧱 Costos directos (MD y MOD)", "🏭 CIF"])
 
     # ---------- Tab 1: partidas ----------
     with t1:
@@ -1427,8 +1435,96 @@ if modulo == "10. Control Presupuestario y Desviaciones":
             st.caption("Unidades: estático " + fmt_num(q_pe) + " · real/flexible " + fmt_num(q_real) +
                        ". Precio real implícito: " + fmt_currency(ing_r / q_real) +
                        " · CV unitario real: " + fmt_currency(cv_r / q_real))
+            u_pe, u_pf, u_r = pe["Resultado operacional"], pf["Resultado operacional"], real["Resultado operacional"]
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Eficacia (Flexible − PPTO)", fmt_currency(u_pf - u_pe),
+                      delta="F" if u_pf > u_pe else ("-D" if u_pf < u_pe else None))
+            m2.metric("Eficiencia (Real − Flexible)", fmt_currency(u_r - u_pf),
+                      delta="F" if u_r > u_pf else ("-D" if u_r < u_pf else None))
+            m3.metric("Variación total (Real − PPTO)", fmt_currency(u_r - u_pe))
+            p_real, cvu_real = ing_r / q_real, cv_r / q_real
+            v_p, v_cv, v_cf = (p_real - p_pe) * q_real, (cvu_real - cvu_pe) * q_real, cf_r - cf_pe
+            df_ef = pd.DataFrame([
+                fila_variacion("Precio de venta", "(P real − P ppto) · Q real", v_p, True),
+                fila_variacion("Costo variable unitario", "(CVu real − CVu ppto) · Q real", v_cv),
+                fila_variacion("Costo fijo", "CF real − CF ppto", v_cf),
+                {"Variación": "Eficiencia (efecto en utilidad)", "Fórmula": "Precio − Costo variable − Costo fijo",
+                 "Monto ($)": v_p - v_cv - v_cf, "F/D": clasificar_desviacion(v_p - v_cv - v_cf, True)}])
+            mostrar_tabla(df_ef, "detalle_eficiencia.xlsx", "Eficiencia", "Detalle de la variación por eficiencia")
+            st.caption("Eficacia: depende solo del volumen de ventas/producción. Eficiencia: cómo resultaron precios y "
+                       "costos reales frente a los presupuestados, al mismo volumen real.")
         else:
             st.info("Ingresa unidades presupuestadas, reales y el precio presupuestado.")
+
+    # ---------- Tab 6: flexible multiproducto ----------
+    with t6:
+        st.caption("Para cada producto: precio, cantidad y estándares unitarios de MP y MOD (precio × cantidad por unidad). "
+                   "El presupuesto flexible usa precios y estándares presupuestados con la cantidad real.")
+        n_pm = int(smart_num_input("Número de productos (1 a 10):", key="m10m_n", is_currency=False))
+        n_pm = max(0, min(n_pm, 10))
+        if n_pm > 0:
+            cols_m = ["Precio", "Cantidad", "Precio MP", "Cant. MP por unidad", "Precio MOD", "Cant. MOD por unidad"]
+            st.markdown("**Presupuesto (estándar)**")
+            ed_p = st.data_editor(pd.DataFrame({"Producto": [f"Producto {k}" for k in range(1, n_pm + 1)],
+                                                **{c: [0.0] * n_pm for c in cols_m}}),
+                                  hide_index=True, num_rows="fixed", key=f"m10m_ppto_{n_pm}")
+            st.markdown("**Real**")
+            ed_r = st.data_editor(pd.DataFrame({"Producto": [f"Producto {k}" for k in range(1, n_pm + 1)],
+                                                **{c: [0.0] * n_pm for c in cols_m}}),
+                                  hide_index=True, num_rows="fixed", key=f"m10m_real_{n_pm}")
+            c1, c2 = st.columns(2)
+            with c1:
+                cf_pm_p = smart_num_input("Costos fijos presupuestados ($):", key="m10m_cfp")
+            with c2:
+                cf_pm_r = smart_num_input("Costos fijos reales ($):", key="m10m_cfr")
+            pp, rr = ed_p.fillna(0), ed_r.fillna(0)
+            if (pp["Cantidad"] > 0).any() and (rr["Cantidad"] > 0).any():
+                def util(df_px, q):
+                    ing = (q * df_px["Precio"]).sum()
+                    mp = (q * df_px["Precio MP"] * df_px["Cant. MP por unidad"]).sum()
+                    mod = (q * df_px["Precio MOD"] * df_px["Cant. MOD por unidad"]).sum()
+                    return ing, mp, mod
+                qp, qr = pp["Cantidad"], rr["Cantidad"]
+                i_pe, mp_pe, mo_pe = util(pp, qp)
+                i_pf, mp_pf, mo_pf = util(pp, qr)
+                i_r, mp_r, mo_r = util(rr, qr)
+                est = pd.DataFrame([
+                    {"Partida": "Ingresos", "PPTO estático ($)": i_pe, "Flexible ($)": i_pf, "Real ($)": i_r},
+                    {"Partida": "Materia prima", "PPTO estático ($)": mp_pe, "Flexible ($)": mp_pf, "Real ($)": mp_r},
+                    {"Partida": "Mano de obra directa", "PPTO estático ($)": mo_pe, "Flexible ($)": mo_pf, "Real ($)": mo_r},
+                    {"Partida": "Costos fijos", "PPTO estático ($)": cf_pm_p, "Flexible ($)": cf_pm_p, "Real ($)": cf_pm_r},
+                    {"Partida": "Utilidad", "PPTO estático ($)": i_pe - mp_pe - mo_pe - cf_pm_p,
+                     "Flexible ($)": i_pf - mp_pf - mo_pf - cf_pm_p, "Real ($)": i_r - mp_r - mo_r - cf_pm_r}])
+                u_pe, u_pf, u_r = est["PPTO estático ($)"].iloc[-1], est["Flexible ($)"].iloc[-1], est["Real ($)"].iloc[-1]
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Eficacia (Flexible − PPTO)", fmt_currency(u_pf - u_pe))
+                m2.metric("Eficiencia (Real − Flexible)", fmt_currency(u_r - u_pf))
+                m3.metric("Variación total", fmt_currency(u_r - u_pe))
+                mostrar_tabla(est, "flexible_multiproducto.xlsx", "Estados", "Estado de resultados: PPTO, flexible y real")
+                det = []
+                for k in range(n_pm):
+                    nom = str(pp["Producto"].iloc[k])
+                    q = qr.iloc[k]
+                    vp = (rr["Precio"].iloc[k] - pp["Precio"].iloc[k]) * q
+                    vmp = (rr["Precio MP"].iloc[k] * rr["Cant. MP por unidad"].iloc[k]
+                           - pp["Precio MP"].iloc[k] * pp["Cant. MP por unidad"].iloc[k]) * q
+                    vmo = (rr["Precio MOD"].iloc[k] * rr["Cant. MOD por unidad"].iloc[k]
+                           - pp["Precio MOD"].iloc[k] * pp["Cant. MOD por unidad"].iloc[k]) * q
+                    det += [{"Producto": nom, **fila_variacion("Precio de venta", "(P real − P ppto) · Q real", vp, True)},
+                            {"Producto": nom, **fila_variacion("Materia prima (costo unitario)", "(Costo MP u. real − ppto) · Q real", vmp)},
+                            {"Producto": nom, **fila_variacion("Mano de obra (costo unitario)", "(Costo MOD u. real − ppto) · Q real", vmo)}]
+                det.append({"Producto": "Total", **fila_variacion("Costo fijo", "CF real − CF ppto", cf_pm_r - cf_pm_p)})
+                df_det = pd.DataFrame(det)
+                signo = df_det.apply(lambda r: r["Monto ($)"] if r["Variación"] == "Precio de venta" else -r["Monto ($)"], axis=1)
+                df_det = pd.concat([df_det, pd.DataFrame([{"Producto": "Total", "Variación": "Eficiencia (efecto en utilidad)",
+                                                           "Fórmula": "Precio − MP − MOD − CF", "Monto ($)": signo.sum(),
+                                                           "F/D": clasificar_desviacion(signo.sum(), True)}])], ignore_index=True)
+                mostrar_tabla(df_det, "detalle_eficiencia_multiproducto.xlsx", "Detalle", "Detalle de la eficiencia por producto")
+                st.caption("Para separar MP o MOD en efecto precio y efecto cantidad, usa la pestaña de costos directos.")
+            else:
+                st.info("Ingresa cantidades presupuestadas y reales.")
+        else:
+            st.info("Indica el número de productos.")
 
     # ---------- Tab 3: ingresos ----------
     with t3:
@@ -1532,6 +1628,377 @@ if modulo == "10. Control Presupuestario y Desviaciones":
                        "sin absorber y eleva el costo unitario.")
         else:
             st.info("Ingresa los datos de CIF variable y/o fijo.")
+
+# =====================================================================
+# MÓDULO 11
+# =====================================================================
+if modulo == "11. Financiamiento y Capital de Trabajo":
+    st.header("Financiamiento Empresarial y Capital de Trabajo")
+    f1, f5, f6, f2, f3, f4 = st.tabs(["🏦 Comparador de financiamiento", "📜 Bonos (precio, YTM y costo)",
+                                      "🧾 Factoring detallado", "🔄 Capital de trabajo y ciclo de caja",
+                                      "💧 Presupuesto de caja", "⚖️ Estructura de capital (WACC)"])
+
+    # ---------- Comparador ----------
+    with f1:
+        st.caption("Compara alternativas en un mismo horizonte. El costo efectivo (CAE) es la TIR de los flujos netos: "
+                   "fondos recibidos (descontadas comisiones) contra pagos de intereses, comisiones y capital.")
+        n_alt = int(smart_num_input("Número de alternativas (1 a 4):", key="m11_n", is_currency=False))
+        n_alt = max(0, min(n_alt, 4))
+        horizonte = int(smart_num_input("Horizonte de uso de los fondos (meses):", key="m11_h", is_currency=False))
+        tipos = ["Crédito con cuotas (francés)", "Crédito con interés mensual y capital al final",
+                 "Factoring / descuento (interés anticipado)", "Línea de crédito (interés sobre lo usado)",
+                 "Leasing (cuotas, opción de compra)",
+                 "Pago único al vencimiento (capitalización compuesta M = P(1+i)^n)"]
+        resultados, flujos_tab = [], []
+        for a in range(n_alt):
+            with st.expander(f"Alternativa {a+1}", expanded=True):
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    nom = st.text_input("Nombre:", value="", placeholder=f"Alternativa {a+1}", key=f"m11_nom_{a}")
+                    tipo = st.selectbox("Instrumento:", tipos, key=f"m11_tipo_{a}")
+                with c2:
+                    monto = smart_num_input("Monto financiado ($):", key=f"m11_monto_{a}")
+                    plazo = int(smart_num_input("Plazo del instrumento (meses):", key=f"m11_plazo_{a}", is_currency=False))
+                with c3:
+                    com_pct = smart_num_input("Comisión de apertura (% del monto):", key=f"m11_com_{a}",
+                                              is_currency=False, is_percent=True)
+                    gastos = smart_num_input("Otros gastos iniciales ($):", key=f"m11_gas_{a}")
+                tasa, tt, tp_, tc = selector_tasa(f"m11_t_{a}")
+                opcion = 0.0
+                if tipo.startswith("Leasing"):
+                    opcion = smart_num_input("Opción de compra al final ($):", key=f"m11_op_{a}")
+                garantia = st.text_input("Garantías / restricciones (texto):", value="", key=f"m11_gar_{a}")
+            if monto <= 0 or plazo <= 0 or tasa <= 0:
+                continue
+            i_m = tasa_a_periodo(tasa, tt, tp_, tc, "Mensual")
+            comision = monto * com_pct / 100.0 + gastos
+            meses_uso = min(plazo, horizonte) if horizonte > 0 else plazo
+            flujos = [0.0] * (plazo + 1)
+            intereses = 0.0
+            if tipo.startswith("Crédito con cuotas") or tipo.startswith("Leasing"):
+                cuota, df_am = tabla_amortizacion(monto, i_m, plazo)
+                flujos[0] = monto - comision
+                for k in range(1, plazo + 1):
+                    flujos[k] = -cuota
+                flujos[plazo] -= opcion
+                intereses = df_am["Interés ($)"].sum()
+                int_horiz = df_am["Interés ($)"].iloc[:meses_uso].sum()
+                cuota_txt = fmt_currency(cuota)
+            elif tipo.startswith("Crédito con interés"):
+                flujos[0] = monto - comision
+                for k in range(1, plazo + 1):
+                    flujos[k] = -monto * i_m
+                flujos[plazo] -= monto
+                intereses = monto * i_m * plazo
+                int_horiz = monto * i_m * meses_uso
+                cuota_txt = fmt_currency(monto * i_m) + " (solo interés)"
+            elif tipo.startswith("Pago único"):
+                flujos = [monto - comision] + [0.0] * (plazo - 1) + [-monto * (1 + i_m) ** plazo]
+                intereses = monto * ((1 + i_m) ** plazo - 1)
+                int_horiz = monto * ((1 + i_m) ** meses_uso - 1)
+                cuota_txt = f"{fmt_currency(monto * (1 + i_m) ** plazo)} al vencimiento"
+            elif tipo.startswith("Factoring"):
+                # interés compuesto del período descontado por anticipado
+                descuento = monto * ((1 + i_m) ** plazo - 1) / (1 + i_m) ** plazo
+                flujos = [monto - descuento - comision] + [0.0] * (plazo - 1) + [-monto]
+                intereses = descuento
+                int_horiz = descuento
+                cuota_txt = "Sin cuotas (lo paga el deudor al vencimiento)"
+            else:
+                flujos[0] = monto - comision
+                for k in range(1, plazo + 1):
+                    flujos[k] = -monto * i_m
+                flujos[plazo] -= monto
+                intereses = monto * i_m * plazo
+                int_horiz = monto * i_m * meses_uso
+                cuota_txt = fmt_currency(monto * i_m) + " por mes (si se usa todo)"
+            tir_m = npf.irr(flujos)
+            cae = (1 + tir_m) ** 12 - 1 if tir_m is not None and not math.isnan(tir_m) else float("nan")
+            nombre = nom.strip() or f"Alternativa {a+1}"
+            resultados.append({"Alternativa": nombre, "Instrumento": tipo.split(" (")[0], "Monto ($)": monto,
+                               "Plazo (meses)": plazo, "Tasa mensual efectiva (%)": i_m,
+                               "TEA nominal (%)": (1 + i_m) ** 12 - 1, "Comisiones y gastos ($)": comision,
+                               "Fondos netos recibidos ($)": flujos[0],
+                               "Intereses en todo el plazo ($)": intereses,
+                               f"Costo en el horizonte ({meses_uso} m) ($)": int_horiz + comision,
+                               "Costo total ($)": intereses + comision, "CAE (%)": cae,
+                               "Cuota / pago": cuota_txt, "Garantías / restricciones": garantia or "—"})
+            for k, f in enumerate(flujos):
+                flujos_tab.append({"Alternativa": nombre, "Mes": k, "Flujo neto ($)": f})
+        if resultados:
+            df_r = pd.DataFrame(resultados)
+            col_h = [c for c in df_r.columns if c.startswith("Costo en el horizonte")]
+            if len(col_h) > 1:
+                df_r["Costo en el horizonte ($)"] = df_r[col_h].bfill(axis=1).iloc[:, 0]
+                df_r = df_r.drop(columns=col_h)
+            elif col_h:
+                df_r = df_r.rename(columns={col_h[0]: "Costo en el horizonte ($)"})
+            mejor = df_r.loc[df_r["CAE (%)"].idxmin()] if df_r["CAE (%)"].notna().any() else None
+            if mejor is not None:
+                st.success(f"Menor costo efectivo: **{mejor['Alternativa']}** · CAE {fmt_tasa(mejor['CAE (%)'], 2)} · "
+                           f"costo en el horizonte {fmt_currency(mejor['Costo en el horizonte ($)'])}")
+            mostrar_tabla(df_r, "comparacion_financiamiento.xlsx", "Comparación", "Comparación de alternativas")
+            mostrar_tabla(pd.DataFrame(flujos_tab), "flujos_financiamiento.xlsx", "Flujos",
+                          "Flujos netos por alternativa (+ recibe, − paga)")
+            st.caption("Regla de decisión: financiar solo si la rentabilidad esperada supera el costo efectivo (R > C). "
+                       "Considera además calce de plazos, garantías, covenants (p. ej., liquidez > 1,5), flexibilidad y "
+                       "relación con clientes (factoring).")
+        elif n_alt > 0:
+            st.info("Completa monto, plazo y tasa de cada alternativa.")
+        else:
+            st.info("Indica cuántas alternativas quieres comparar.")
+
+    # ---------- Bonos ----------
+    with f5:
+        st.latex(r"P = C\cdot\frac{1-(1+y)^{-n}}{y} + \frac{VN}{(1+y)^{n}} \qquad C = VN\cdot\frac{\text{tasa cupón}}{m}")
+        st.caption("Si el rendimiento exigido (YTM) supera la tasa cupón, el bono se coloca bajo la par (con descuento); "
+                   "si es menor, sobre la par (con premio).")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            vn = smart_num_input("Valor nominal por bono ($):", key="m11b_vn")
+            cupon = smart_num_input("Tasa cupón anual (%):", key="m11b_cup", is_currency=False, is_percent=True)
+            ytm = smart_num_input("YTM / rendimiento exigido anual (%):", key="m11b_ytm", is_currency=False, is_percent=True)
+        with c2:
+            anos_b = smart_num_input("Plazo (años):", key="m11b_anos", is_currency=False)
+            m_b = st.selectbox("Pagos de cupón por año:", [1, 2, 4, 12], index=1, key="m11b_m")
+            conv = st.selectbox("Conversión de la YTM a tasa del período:", ["Proporcional (YTM / m)", "Equivalente efectiva"],
+                                key="m11b_conv")
+        with c3:
+            neto_obj = smart_num_input("Monto NETO a recaudar ($):", key="m11b_obj")
+            gastos_pct = smart_num_input("Costos de emisión (% del monto bruto):", key="m11b_gas",
+                                         is_currency=False, is_percent=True)
+        n_b = int(round(anos_b * m_b))
+        if vn > 0 and n_b > 0 and ytm > 0:
+            y_p = ytm / 100.0 / m_b if conv.startswith("Proporcional") else (1 + ytm / 100.0) ** (1 / m_b) - 1
+            c_p = vn * cupon / 100.0 / m_b
+            precio = vp_anualidad(c_p, y_p, n_b) + vn / (1 + y_p) ** n_b
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Precio de emisión por bono", fmt_currency(precio))
+            m2.metric("Precio (% del nominal)", pct(precio / vn, 2))
+            m3.metric("Cupón por período", fmt_currency(c_p))
+            st.write("• Se coloca " + ("**bajo la par** (descuento)" if precio < vn - 1e-9 else
+                                        "**sobre la par** (premio)" if precio > vn + 1e-9 else "**a la par**"))
+            df_b = tabla_flujos([(t, c_p + (vn if t == n_b else 0.0)) for t in range(1, n_b + 1)], y_p, n_b)
+            mostrar_tabla(df_b, "precio_bono.xlsx", "Bono", "Flujos del bono descontados a la YTM (por bono)")
+            if neto_obj > 0:
+                g = gastos_pct / 100.0
+                bruto_req = neto_obj / (1 - g) if g < 1 else float("nan")
+                n_bonos = math.ceil(bruto_req / precio - 1e-9)
+                bruto = n_bonos * precio
+                neto = bruto * (1 - g)
+                flujos_e = [neto] + [-c_p * n_bonos] * (n_b - 1) + [-(c_p + vn) * n_bonos]
+                tir_p = npf.irr(flujos_e)
+                kd_anual = (1 + tir_p) ** m_b - 1
+                st.markdown("#### Emisión")
+                e1, e2, e3, e4 = st.columns(4)
+                e1.metric("Monto bruto requerido", fmt_currency(bruto_req))
+                e2.metric("Bonos a emitir", fmt_num(n_bonos))
+                e3.metric("Neto efectivamente recibido", fmt_currency(neto))
+                e4.metric("Costo efectivo anual (TIR)", pct(kd_anual, 4))
+                st.write(f"• Bonos exactos: {fmt_num(bruto_req / precio, 4)} → se redondea hacia arriba a {fmt_num(n_bonos)}. "
+                         f"Deuda nominal a devolver: **{fmt_currency(n_bonos * vn)}** · costos de emisión: "
+                         f"**{fmt_currency(bruto * g)}** · TIR por período: {fmt_tasa(tir_p)}")
+                total_int = c_p * n_bonos * n_b
+                st.write(f"• Costo financiero total = cupones + (nominal − neto recibido) = "
+                         f"**{fmt_currency(total_int + n_bonos * vn - neto)}**")
+                mostrar_tabla(pd.DataFrame([{"Período": k, "Flujo para la empresa ($)": f} for k, f in enumerate(flujos_e)]),
+                              "flujos_emision.xlsx", "Emisión", "Flujos de la emisión para la empresa (+ recibe, − paga)")
+        else:
+            st.info("Ingresa valor nominal, YTM y plazo.")
+
+    # ---------- Factoring ----------
+    with f6:
+        st.caption("Neto recibido = anticipo − comisión (aforo) − intereses. El costo efectivo se mide sobre el neto recibido "
+                   "y se anualiza según el plazo.")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            fact = smart_num_input("Valor nominal de las facturas ($):", key="m11f_vn")
+            ant_pct = smart_num_input("Anticipo (% del nominal):", key="m11f_ant", is_currency=False, is_percent=True)
+        with c2:
+            com_f = smart_num_input("Comisión / aforo (% del nominal):", key="m11f_com", is_currency=False, is_percent=True)
+            t_f = smart_num_input("Tasa de descuento (% mensual sobre el anticipo):", key="m11f_t",
+                                  is_currency=False, is_percent=True)
+        with c3:
+            dias_f = smart_num_input("Plazo de las facturas (días):", key="m11f_d", is_currency=False)
+            reg_f = st.selectbox("Cálculo del interés:", ["Simple (tasa × meses)", "Compuesto (1+i)^n − 1"], key="m11f_reg")
+        if fact > 0 and ant_pct > 0 and dias_f > 0:
+            meses_f = dias_f / 30.0
+            ant = fact * ant_pct / 100.0
+            com = fact * com_f / 100.0
+            inter = ant * t_f / 100.0 * meses_f if reg_f.startswith("Simple") else ant * ((1 + t_f / 100.0) ** meses_f - 1)
+            neto = ant - com - inter
+            costo = com + inter
+            tasa_per = costo / neto if neto > 0 else float("nan")
+            tea_f = (1 + tasa_per) ** (360 / dias_f) - 1 if neto > 0 else float("nan")
+            tem_f = (1 + tasa_per) ** (30 / dias_f) - 1 if neto > 0 else float("nan")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Anticipo", fmt_currency(ant))
+            m2.metric("Neto recibido hoy", fmt_currency(neto))
+            m3.metric("Costo financiero total", fmt_currency(costo))
+            m4.metric("TEA del factoring", pct(tea_f, 2))
+            df_fa = pd.DataFrame([
+                {"Concepto": "Valor nominal de facturas", "Monto ($)": fact, "Base": "—"},
+                {"Concepto": "Anticipo", "Monto ($)": ant, "Base": f"{fmt_num(ant_pct)}% del nominal"},
+                {"Concepto": "(−) Comisión / aforo", "Monto ($)": -com, "Base": f"{fmt_num(com_f)}% del nominal"},
+                {"Concepto": "(−) Intereses", "Monto ($)": -inter, "Base": f"{fmt_num(t_f)}% mensual × {fmt_num(meses_f, 2)} meses sobre el anticipo"},
+                {"Concepto": "Neto recibido", "Monto ($)": neto, "Base": "Anticipo − comisión − intereses"},
+                {"Concepto": "Saldo retenido (se libera al cobro)", "Monto ($)": fact - ant, "Base": f"{fmt_num(100 - ant_pct)}% del nominal"},
+                {"Concepto": "Costo financiero total", "Monto ($)": costo, "Base": "Comisión + intereses"}])
+            mostrar_tabla(df_fa, "factoring.xlsx", "Factoring", "Liquidación del factoring")
+            st.write(f"• Costo del período: {fmt_tasa(tasa_per)} · TEM equivalente: {fmt_tasa(tem_f)} · "
+                     f"TEA (año de 360 días): {fmt_tasa(tea_f)}")
+            st.caption("Es financiamiento de corto plazo: barato en monto absoluto, caro en tasa anual. No calza con "
+                       "inversiones de largo plazo (CAPEX) y sin recurso traslada el riesgo de no pago al factor.")
+        else:
+            st.info("Ingresa el valor de las facturas, el anticipo y el plazo.")
+
+    # ---------- Capital de trabajo ----------
+    with f2:
+        st.latex(r"CCE = PPI + PPC - PPP \qquad CTN = AC - PC")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            ventas = smart_num_input("Ventas anuales ($):", key="m11c_v")
+            costo_v = smart_num_input("Costo de ventas anual ($):", key="m11c_cv")
+            dias = smart_num_input("Días del año (360 o 365):", key="m11c_d", is_currency=False)
+        with c2:
+            inv = smart_num_input("Inventario promedio ($):", key="m11c_inv")
+            cxc = smart_num_input("Cuentas por cobrar promedio ($):", key="m11c_cxc")
+            cxp = smart_num_input("Cuentas por pagar promedio ($):", key="m11c_cxp")
+        with c3:
+            ac = smart_num_input("Activo corriente ($):", key="m11c_ac")
+            pc_ = smart_num_input("Pasivo corriente ($):", key="m11c_pc")
+            efe = smart_num_input("Efectivo y equivalentes ($):", key="m11c_efe")
+        if dias > 0 and (ventas > 0 or costo_v > 0):
+            ppi = inv / costo_v * dias if costo_v else 0.0
+            ppc = cxc / ventas * dias if ventas else 0.0
+            ppp = cxp / costo_v * dias if costo_v else 0.0
+            cce = ppi + ppc - ppp
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Período promedio de inventario", f"{fmt_num(ppi, 1)} días")
+            m2.metric("Período promedio de cobro", f"{fmt_num(ppc, 1)} días")
+            m3.metric("Período promedio de pago", f"{fmt_num(ppp, 1)} días")
+            m4.metric("Ciclo de conversión del efectivo", f"{fmt_num(cce, 1)} días")
+            gasto_diario = costo_v / dias if costo_v else 0.0
+            st.write(f"• Necesidad de financiar el ciclo ≈ costo diario × CCE = **{fmt_currency(gasto_diario * max(cce, 0))}**")
+            filas = [{"Indicador": "Rotación de inventario (veces)", "Fórmula": "Costo de ventas / Inventario",
+                      "Valor": costo_v / inv if inv else float("nan")},
+                     {"Indicador": "Rotación de cuentas por cobrar (veces)", "Fórmula": "Ventas / CxC",
+                      "Valor": ventas / cxc if cxc else float("nan")},
+                     {"Indicador": "Rotación de cuentas por pagar (veces)", "Fórmula": "Costo de ventas / CxP",
+                      "Valor": costo_v / cxp if cxp else float("nan")},
+                     {"Indicador": "PPI (días)", "Fórmula": "Inventario / Costo de ventas × días", "Valor": ppi},
+                     {"Indicador": "PPC (días)", "Fórmula": "CxC / Ventas × días", "Valor": ppc},
+                     {"Indicador": "PPP (días)", "Fórmula": "CxP / Costo de ventas × días", "Valor": ppp},
+                     {"Indicador": "CCE (días)", "Fórmula": "PPI + PPC − PPP", "Valor": cce}]
+            if ac > 0 and pc_ > 0:
+                filas += [{"Indicador": "Capital de trabajo neto ($)", "Fórmula": "AC − PC", "Valor": ac - pc_},
+                          {"Indicador": "Liquidez corriente (veces)", "Fórmula": "AC / PC", "Valor": ac / pc_},
+                          {"Indicador": "Prueba ácida (veces)", "Fórmula": "(AC − Inventario) / PC", "Valor": (ac - inv) / pc_},
+                          {"Indicador": "Razón de efectivo (veces)", "Fórmula": "Efectivo / PC", "Valor": efe / pc_}]
+            df_ct = pd.DataFrame(filas)
+            st.markdown("#### Indicadores de capital de trabajo")
+            disp = df_ct.copy()
+            disp["Valor"] = [fmt_currency(v) if "($)" in i else fmt_num(v, 2) for i, v in zip(df_ct["Indicador"], df_ct["Valor"])]
+            st.dataframe(disp, hide_index=True)
+            excel_download(df_ct, "Capital de trabajo", "capital_de_trabajo.xlsx", "📥 Descargar Excel (capital_de_trabajo.xlsx)")
+            st.caption("Reducir el CCE (cobrar antes, rotar más el inventario, negociar plazos con proveedores sin "
+                       "perder descuentos por pronto pago) libera caja sin endeudarse.")
+        else:
+            st.info("Ingresa ventas, costo de ventas y días del año.")
+
+    # ---------- Presupuesto de caja ----------
+    with f3:
+        st.caption("Saldo final = saldo inicial + ingresos − egresos. Si cae bajo el saldo mínimo, se requiere financiamiento.")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            unidad = st.selectbox("Período:", ["Mes", "Semana"], key="m11p_u",
+                                  help="La proyección semanal a 13 semanas es la práctica recomendada para tesorería.")
+            n_p = int(smart_num_input("Número de períodos (1 a 52):", key="m11p_n", is_currency=False))
+        with c2:
+            saldo0 = smart_num_input("Saldo inicial de caja ($):", key="m11p_s0")
+        with c3:
+            minimo = smart_num_input("Saldo mínimo deseado ($):", key="m11p_min")
+        tasa_cp = smart_num_input("Tasa del financiamiento de corto plazo (% por período, opcional):", key="m11p_t",
+                                  is_currency=False, is_percent=True) / 100.0
+        n_p = max(0, min(n_p, 52))
+        if n_p > 0:
+            ed = st.data_editor(pd.DataFrame({"Mes": list(range(1, n_p + 1)), "Ingresos ($)": [0.0] * n_p,
+                                              "Egresos ($)": [0.0] * n_p}).rename(columns={"Mes": unidad}),
+                                hide_index=True, num_rows="fixed", disabled=[unidad], key=f"m11p_ed_{n_p}_{unidad}")
+            ed = ed.rename(columns={unidad: "Mes"})
+            if (ed[["Ingresos ($)", "Egresos ($)"]].fillna(0).abs().sum().sum()) > 0:
+                saldo, deuda, filas = saldo0, 0.0, []
+                for _, r in ed.fillna(0).iterrows():
+                    interes = deuda * tasa_cp
+                    flujo = r["Ingresos ($)"] - r["Egresos ($)"] - interes
+                    antes = saldo + flujo
+                    pedir = max(0.0, minimo - antes)
+                    pagar = min(deuda, max(0.0, antes - minimo)) if pedir == 0 else 0.0
+                    deuda += pedir - pagar
+                    saldo = antes + pedir - pagar
+                    filas.append({"Mes": int(r["Mes"]), "Ingresos ($)": r["Ingresos ($)"], "Egresos ($)": r["Egresos ($)"],
+                                  "Intereses CP ($)": interes, "Flujo neto ($)": flujo,
+                                  "Saldo antes de financiar ($)": antes, "Financiamiento obtenido ($)": pedir,
+                                  "Amortización ($)": pagar, "Deuda CP acumulada ($)": deuda, "Saldo final ($)": saldo})
+                df_c = pd.DataFrame(filas)
+                m1, m2 = st.columns(2)
+                m1.metric("Máxima deuda de corto plazo requerida", fmt_currency(df_c["Deuda CP acumulada ($)"].max()))
+                peor = df_c.loc[df_c["Saldo antes de financiar ($)"].idxmin()]
+                st.caption(f"Punto más crítico: período {int(peor['Mes'])} con saldo antes de financiar "
+                           f"{fmt_currency(peor['Saldo antes de financiar ($)'])}.")
+                m2.metric("Saldo final del horizonte", fmt_currency(df_c["Saldo final ($)"].iloc[-1]))
+                df_c = df_c.rename(columns={"Mes": unidad})
+                mostrar_tabla(df_c, "presupuesto_caja.xlsx", "Caja", "Presupuesto de caja con financiamiento")
+                st.line_chart(df_c.set_index(unidad)[["Saldo antes de financiar ($)", "Saldo final ($)"]])
+            else:
+                st.info("Ingresa los ingresos y egresos de cada mes.")
+        else:
+            st.info("Indica el número de meses.")
+
+    # ---------- WACC ----------
+    with f4:
+        st.latex(r"WACC = \frac{E}{D+E}K_e + \frac{D}{D+E}K_d(1-T) \qquad K_d^{neto} = i(1-T)")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            deuda_w = smart_num_input("Deuda (D, $):", key="m11w_d")
+            kd = smart_num_input("Costo de la deuda antes de impuestos (Kd, %):", key="m11w_kd", is_currency=False, is_percent=True)
+        with c2:
+            patr = smart_num_input("Patrimonio (E, $):", key="m11w_e")
+            ke = smart_num_input("Costo del patrimonio (Ke, %):", key="m11w_ke", is_currency=False, is_percent=True)
+        with c3:
+            t_imp = smart_num_input("Tasa de impuesto (T, %):", key="m11w_t", is_currency=False, is_percent=True)
+            roa = smart_num_input("Rentabilidad del proyecto/activos (R, %, opcional):", key="m11w_r",
+                                  is_currency=False, is_percent=True)
+        if deuda_w + patr > 0 and (kd > 0 or ke > 0):
+            v = deuda_w + patr
+            kd_n = kd / 100.0 * (1 - t_imp / 100.0)
+            wacc = patr / v * ke / 100.0 + deuda_w / v * kd_n
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Kd después de impuestos", pct(kd_n, 2))
+            m2.metric("WACC", pct(wacc, 2))
+            m3.metric("Deuda / Patrimonio", fmt_num(deuda_w / patr, 2) if patr else "—")
+            m4.metric("Deuda / Activos", pct(deuda_w / v, 2))
+            df_w = pd.DataFrame([
+                {"Fuente": "Deuda", "Monto ($)": deuda_w, "Peso (%)": deuda_w / v, "Costo antes de impuestos (%)": kd / 100.0,
+                 "Costo después de impuestos (%)": kd_n, "Aporte al WACC (%)": deuda_w / v * kd_n},
+                {"Fuente": "Patrimonio", "Monto ($)": patr, "Peso (%)": patr / v, "Costo antes de impuestos (%)": ke / 100.0,
+                 "Costo después de impuestos (%)": ke / 100.0, "Aporte al WACC (%)": patr / v * ke / 100.0},
+                {"Fuente": "Total", "Monto ($)": v, "Peso (%)": 1.0, "Costo antes de impuestos (%)": float("nan"),
+                 "Costo después de impuestos (%)": float("nan"), "Aporte al WACC (%)": wacc}])
+            mostrar_tabla(df_w, "wacc.xlsx", "WACC", "Costo de capital promedio ponderado")
+            if roa > 0:
+                r = roa / 100.0
+                if r > wacc:
+                    st.success(f"R = {pct(r, 2)} > WACC = {pct(wacc, 2)}: el proyecto crea valor.")
+                else:
+                    st.error(f"R = {pct(r, 2)} ≤ WACC = {pct(wacc, 2)}: el proyecto destruye valor.")
+                if patr > 0 and kd > 0:
+                    roe = (r * v - kd / 100.0 * deuda_w) * (1 - t_imp / 100.0) / patr
+                    roe_sin = r * (1 - t_imp / 100.0)
+                    st.write(f"• Apalancamiento: ROE con deuda **{pct(roe, 2)}** vs. sin deuda **{pct(roe_sin, 2)}** "
+                             f"→ efecto {'positivo' if roe > roe_sin else 'negativo'} (R {'>' if r > kd / 100 else '≤'} Kd).")
+        else:
+            st.info("Ingresa la deuda, el patrimonio y sus costos.")
 
 st.markdown("---")
 st.caption("Plataforma de Simulación e Ingeniería Financiera")
