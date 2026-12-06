@@ -2010,9 +2010,9 @@ if modulo == "11. Financiamiento y Capital de Trabajo":
 # =====================================================================
 if modulo == "12. Riesgo, Portafolios y Estructura de Capital":
     st.header("Riesgo, Portafolios y Estructura de Capital")
-    r1, r2, r4, r5, r3 = st.tabs(["📊 Portafolio de dos activos (Markowitz)", "📈 CAPM y beta apalancada",
-                                  "🏗️ WACC por escenarios", "🔧 Grados de apalancamiento (GAO, GAF, GAT)",
-                                  "⚖️ Deuda vs. patrimonio"])
+    r1, r2, r4, r5, r3, r6 = st.tabs(["📊 Portafolio de dos activos (Markowitz)", "📈 CAPM y beta apalancada",
+                                      "🏗️ WACC por escenarios", "🔧 Grados de apalancamiento (GAO, GAF, GAT)",
+                                      "⚖️ Deuda vs. patrimonio", "🎯 Estructura óptima (trade-off)"])
 
     # ---------- Portafolio ----------
     with r1:
@@ -2268,6 +2268,84 @@ if modulo == "12. Riesgo, Portafolios y Estructura de Capital":
                               else "insuficiente (< 1,5): alto riesgo de no pago."))
         else:
             st.info("Ingresa monto, EBIT, acciones actuales y el % de capital a ceder.")
+
+if modulo == "12. Riesgo, Portafolios y Estructura de Capital":
+    with r6:
+        st.latex(r"V_L = V_U + T\cdot D - VP(\text{costos de insolvencia}) \qquad V = \frac{EBIT(1-T)}{WACC}")
+        st.caption("Simula niveles de deuda. Para cada uno indica el Kd que exigirían los acreedores, la probabilidad de "
+                   "dificultades financieras y el costo de quiebra. La estructura óptima es la de mayor valor / menor WACC.")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            ebit_o = smart_num_input("EBIT anual esperado (perpetuo, $):", key="m12o_ebit")
+            t_o = smart_num_input("Tasa de impuesto (%):", key="m12o_t", is_currency=False, is_percent=True) / 100.0
+        with c2:
+            rf_o = smart_num_input("Rf (%):", key="m12o_rf", is_currency=False, is_percent=True) / 100.0
+            pr_o = smart_num_input("Prima de mercado (%):", key="m12o_pr", is_currency=False, is_percent=True) / 100.0
+        with c3:
+            bu_o = smart_num_input("Beta desapalancada βU:", key="m12o_bu", is_currency=False)
+            n_o = int(smart_num_input("Niveles de deuda a simular (2 a 12):", key="m12o_n", is_currency=False))
+        n_o = max(0, min(n_o, 12))
+        if n_o >= 2:
+            ed_o = st.data_editor(pd.DataFrame({"D/V (%)": [0.0] * n_o, "Kd antes de impuestos (%)": [0.0] * n_o,
+                                                "Prob. de dificultades (%)": [0.0] * n_o,
+                                                "Costo de quiebra (% de VU)": [0.0] * n_o}),
+                                  hide_index=True, num_rows="fixed", key=f"m12o_ed_{n_o}")
+            ed_o = ed_o.fillna(0)
+            if ebit_o > 0 and bu_o > 0 and pr_o > 0 and (ed_o["D/V (%)"] > 0).any():
+                ke_u = rf_o + bu_o * pr_o
+                vu = ebit_o * (1 - t_o) / ke_u
+                filas = []
+                for _, r in ed_o.iterrows():
+                    dv = r["D/V (%)"] / 100.0
+                    if not 0 <= dv < 1:
+                        continue
+                    kd_o = r["Kd antes de impuestos (%)"] / 100.0
+                    de = dv / (1 - dv)
+                    bl = bu_o * (1 + (1 - t_o) * de)
+                    ke = rf_o + bl * pr_o
+                    wacc = (1 - dv) * ke + dv * kd_o * (1 - t_o)
+                    v_wacc = ebit_o * (1 - t_o) / wacc if wacc > 0 else float("nan")
+                    deuda = dv * v_wacc
+                    pv_ins = r["Prob. de dificultades (%)"] / 100.0 * r["Costo de quiebra (% de VU)"] / 100.0 * vu
+                    vl = vu + t_o * deuda - pv_ins
+                    interes = deuda * kd_o
+                    filas.append({"D/V (%)": dv, "D/E": de, "β apalancada": bl, "Ke (%)": ke,
+                                  "Kd después de impuestos (%)": kd_o * (1 - t_o), "WACC (%)": wacc,
+                                  "Valor por WACC ($)": v_wacc, "Deuda ($)": deuda,
+                                  "Escudo fiscal T·D ($)": t_o * deuda, "VP costos de insolvencia ($)": pv_ins,
+                                  "VL trade-off ($)": vl, "Intereses anuales ($)": interes,
+                                  "Cobertura EBIT/Intereses": ebit_o / interes if interes > 0 else float("nan")})
+                if filas:
+                    df_o = pd.DataFrame(filas).sort_values("D/V (%)")
+                    opt = df_o.loc[df_o["VL trade-off ($)"].idxmax()]
+                    opt_w = df_o.loc[df_o["WACC (%)"].idxmin()]
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("Valor sin deuda (VU)", fmt_currency(vu))
+                    m2.metric("Óptimo trade-off (máx. VL)", f"D/V {pct(opt['D/V (%)'], 0)}")
+                    m3.metric("Mínimo WACC", f"{pct(opt_w['WACC (%)'], 2)} con D/V {pct(opt_w['D/V (%)'], 0)}")
+                    mostrar_tabla(df_o, "estructura_optima.xlsx", "Estructura", "Simulación de estructura de capital")
+                    st.line_chart(df_o.set_index("D/V (%)")[["WACC (%)", "Ke (%)", "Kd después de impuestos (%)"]])
+                    st.line_chart(df_o.set_index("D/V (%)")[["VL trade-off ($)"]])
+                    st.markdown("#### Prueba de estrés (caída del EBIT)")
+                    caida = smart_num_input("Caída del EBIT a simular (%):", key="m12o_caida", is_currency=False, is_percent=True) / 100.0
+                    if caida > 0:
+                        df_s = df_o[["D/V (%)", "Intereses anuales ($)"]].copy()
+                        df_s["EBIT estresado ($)"] = ebit_o * (1 - caida)
+                        df_s["Cobertura estresada (veces)"] = [ebit_o * (1 - caida) / i_ if i_ > 0 else float("nan")
+                                                               for i_ in df_s["Intereses anuales ($)"]]
+                        df_s["Diagnóstico"] = ["Sin deuda" if i_ == 0 else "Holgada (> 3)" if c_ > 3 else
+                                               "Ajustada (1,5–3)" if c_ >= 1.5 else "Riesgo de insolvencia (< 1,5)"
+                                               for i_, c_ in zip(df_s["Intereses anuales ($)"], df_s["Cobertura estresada (veces)"])]
+                        mostrar_tabla(df_s, "prueba_estres.xlsx", "Estrés", "Cobertura de intereses bajo estrés")
+                    st.caption("Si VL cae al seguir subiendo la deuda, los costos de insolvencia ya superan al escudo fiscal: "
+                               "ese es el límite del trade-off. Empresas con flujos estables y activos tangibles (manufactura) "
+                               "toleran más deuda que las tecnológicas, cuyos activos intangibles pierden valor en una quiebra.")
+                else:
+                    st.info("Completa la tabla con los niveles de deuda (D/V entre 0% y 99%).")
+            else:
+                st.info("Ingresa EBIT, prima de mercado, beta desapalancada y los niveles de deuda en la tabla.")
+        else:
+            st.info("Indica cuántos niveles de deuda quieres simular.")
 
 st.markdown("---")
 st.caption("Plataforma de Simulación e Ingeniería Financiera")
