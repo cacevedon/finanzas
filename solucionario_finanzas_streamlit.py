@@ -2010,8 +2010,9 @@ if modulo == "11. Financiamiento y Capital de Trabajo":
 # =====================================================================
 if modulo == "12. Riesgo, Portafolios y Estructura de Capital":
     st.header("Riesgo, Portafolios y Estructura de Capital")
-    r1, r2, r3 = st.tabs(["📊 Portafolio de dos activos (Markowitz)", "📈 CAPM y beta apalancada",
-                          "⚖️ Deuda vs. patrimonio"])
+    r1, r2, r4, r5, r3 = st.tabs(["📊 Portafolio de dos activos (Markowitz)", "📈 CAPM y beta apalancada",
+                                  "🏗️ WACC por escenarios", "🔧 Grados de apalancamiento (GAO, GAF, GAT)",
+                                  "⚖️ Deuda vs. patrimonio"])
 
     # ---------- Portafolio ----------
     with r1:
@@ -2081,6 +2082,130 @@ if modulo == "12. Riesgo, Portafolios y Estructura de Capital":
                        "riesgo financiero. El CAPM solo premia el riesgo sistemático (β), no la volatilidad total.")
         else:
             st.info("Ingresa Rf, Rm y la beta.")
+
+    # ---------- WACC por escenarios ----------
+    with r4:
+        st.latex(r"WACC=\frac{E}{V}K_e+\frac{D}{V}K_d(1-T) \qquad ROE=\left[ROA+(ROA-K_d)\frac{D}{E}\right](1-T)")
+        st.markdown("**Tasa de descuento simple (sin financiamiento externo):** Rs = tasa libre de riesgo + primas por riesgo")
+        q1, q2, q3, q4 = st.columns(4)
+        with q1:
+            tlr_s = smart_num_input("Tasa libre de riesgo (%):", key="m12s_tlr", is_currency=False, is_percent=True)
+        with q2:
+            inf_s = smart_num_input("Inflación esperada (%):", key="m12s_inf", is_currency=False, is_percent=True)
+        with q3:
+            dev_s = smart_num_input("Devaluación (%):", key="m12s_dev", is_currency=False, is_percent=True)
+        with q4:
+            co_s = smart_num_input("Costo de oportunidad (%):", key="m12s_co", is_currency=False, is_percent=True)
+        if tlr_s > 0:
+            st.write(f"• **Rs = {fmt_num(tlr_s + inf_s + dev_s + co_s, 2)}%**")
+        st.markdown("---")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            rf_w = smart_num_input("Rf (%):", key="m12w_rf", is_currency=False, is_percent=True) / 100.0
+            prima_w = smart_num_input("Prima de mercado Rm − Rf (%):", key="m12w_pr", is_currency=False, is_percent=True) / 100.0
+        with c2:
+            beta_w = smart_num_input("Beta (β):", key="m12w_b", is_currency=False)
+            tipo_b = st.selectbox("La beta ingresada es:", ["Apalancada a la D/E actual", "Desapalancada (βU, negocio puro)"],
+                                  key="m12w_tb")
+            de_act = smart_num_input("D/E actual de esa beta (si es apalancada):", key="m12w_de0", is_currency=False)
+        with c3:
+            kd_w = smart_num_input("Kd antes de impuestos (%):", key="m12w_kd", is_currency=False, is_percent=True) / 100.0
+            t_w = smart_num_input("Tasa de impuesto (%):", key="m12w_t", is_currency=False, is_percent=True) / 100.0
+            roa_w = smart_num_input("ROA / rendimiento operativo (%, opcional):", key="m12w_roa", is_currency=False, is_percent=True) / 100.0
+        n_esc = int(smart_num_input("Número de escenarios (1 a 5):", key="m12w_n", is_currency=False))
+        n_esc = max(0, min(n_esc, 5))
+        deudas = []
+        cols_e = st.columns(max(n_esc, 1))
+        for k in range(n_esc):
+            with cols_e[k]:
+                deudas.append(smart_num_input(f"% deuda escenario {chr(65 + k)}:", key=f"m12w_d{k}",
+                                              is_currency=False, is_percent=True) / 100.0)
+        if beta_w > 0 and prima_w > 0 and n_esc > 0:
+            beta_u_w = beta_w / (1 + (1 - t_w) * de_act) if tipo_b.startswith("Apalancada") else beta_w
+            ke_base = rf_w + beta_w * prima_w
+            kd_n = kd_w * (1 - t_w)
+            filas = []
+            for k, dv in enumerate(deudas):
+                if not 0 <= dv < 1:
+                    continue
+                de = dv / (1 - dv)
+                bl = beta_u_w * (1 + (1 - t_w) * de)
+                ke_r = rf_w + bl * prima_w
+                fila = {"Escenario": chr(65 + k), "D/V (%)": dv, "E/V (%)": 1 - dv, "D/E": de,
+                        "Ke con β constante (%)": ke_base,
+                        "WACC con β constante (%)": (1 - dv) * ke_base + dv * kd_n,
+                        "β reapalancada": bl, "Ke con β reapalancada (%)": ke_r,
+                        "WACC con β reapalancada (%)": (1 - dv) * ke_r + dv * kd_n}
+                if roa_w > 0:
+                    fila["ROE (%)"] = (roa_w + (roa_w - kd_w) * de) * (1 - t_w)
+                    fila["Apalancamiento"] = "Positivo" if roa_w > kd_w else ("Negativo" if roa_w < kd_w else "Neutro")
+                filas.append(fila)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Ke (CAPM) con la β ingresada", pct(ke_base, 2))
+            m2.metric("Kd después de impuestos", pct(kd_n, 2))
+            m3.metric("β desapalancada", fmt_num(beta_u_w, 4))
+            if filas:
+                df_w = pd.DataFrame(filas)
+                mostrar_tabla(df_w, "wacc_escenarios.xlsx", "WACC", "WACC por estructura de capital")
+                st.caption("β constante: método simplificado (mismo Ke en todos los escenarios). β reapalancada (Hamada): "
+                           "el Ke sube con la deuda porque los accionistas asumen más riesgo financiero; es el criterio "
+                           "consistente con la teoría (Modigliani-Miller). El apalancamiento es positivo si ROA > Kd "
+                           "(ambos antes de impuestos) o, equivalentemente, ROA(1−T) > Kd(1−T).")
+        else:
+            st.info("Ingresa Rf, prima de mercado, beta y los escenarios de deuda.")
+
+    # ---------- Grados de apalancamiento ----------
+    with r5:
+        st.latex(r"GAO=\frac{MC}{EBIT}\qquad GAF=\frac{EBIT}{EBIT-I}\qquad GAT=GAO\cdot GAF")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            v_g = smart_num_input("Ventas ($):", key="m12g_v")
+            cv_pct = smart_num_input("Costos variables (% de ventas):", key="m12g_cv", is_currency=False, is_percent=True) / 100.0
+        with c2:
+            cf_g = smart_num_input("Costos fijos ($):", key="m12g_cf")
+            int_g = smart_num_input("Intereses ($):", key="m12g_i")
+        with c3:
+            t_g = smart_num_input("Tasa de impuesto (%):", key="m12g_t", is_currency=False, is_percent=True) / 100.0
+            acc_g = smart_num_input("N° de acciones (opcional, para UPA):", key="m12g_acc", is_currency=False)
+            dv_g = smart_num_input("Variación de ventas a simular (%):", key="m12g_dv", is_currency=False, is_percent=True) / 100.0
+        if v_g > 0:
+            def eres(vv):
+                mc = vv * (1 - cv_pct)
+                ebit_ = mc - cf_g
+                uai_ = ebit_ - int_g
+                un_ = uai_ - max(uai_, 0) * t_g
+                return {"Ventas ($)": vv, "Costos variables ($)": vv * cv_pct, "Margen de contribución ($)": mc,
+                        "Costos fijos ($)": cf_g, "EBIT ($)": ebit_, "Intereses ($)": int_g,
+                        "Utilidad antes de impuestos ($)": uai_, "Impuesto ($)": uai_ - un_, "Utilidad neta ($)": un_,
+                        **({"UPA ($)": un_ / acc_g} if acc_g > 0 else {})}
+            b = eres(v_g)
+            if b["EBIT ($)"] == 0 or b["EBIT ($)"] - int_g == 0:
+                st.warning("EBIT o EBIT − intereses igual a cero: los grados no están definidos (punto de equilibrio).")
+            else:
+                gao = b["Margen de contribución ($)"] / b["EBIT ($)"]
+                gaf = b["EBIT ($)"] / (b["EBIT ($)"] - int_g)
+                m1, m2, m3 = st.columns(3)
+                m1.metric("GAO", fmt_num(gao, 4))
+                m2.metric("GAF", fmt_num(gaf, 4))
+                m3.metric("GAT", fmt_num(gao * gaf, 4))
+                st.write(f"• Por cada 1% de cambio en ventas: EBIT cambia {fmt_num(gao, 2)}% y la utilidad neta/UPA "
+                         f"{fmt_num(gao * gaf, 2)}%.")
+                if dv_g != 0:
+                    e = eres(v_g * (1 + dv_g))
+                    df_g2 = pd.DataFrame([{"Partida": k.replace(" ($)", ""), "Base ($)": b[k], "Escenario ($)": e[k],
+                                           "Variación (%)": (e[k] - b[k]) / abs(b[k]) if b[k] else float("nan")} for k in b])
+                    mostrar_tabla(df_g2, "grados_apalancamiento.xlsx", "Apalancamiento",
+                                  f"Estado de resultados: base vs. ventas {'+' if dv_g > 0 else ''}{fmt_num(dv_g * 100, 2)}%")
+                    st.caption(f"Verificación: Δ%EBIT / Δ%Ventas = {fmt_num(((e['EBIT ($)'] / b['EBIT ($)']) - 1) / dv_g, 4)} · "
+                               f"Δ%UN / Δ%EBIT = {fmt_num(((e['Utilidad neta ($)'] / b['Utilidad neta ($)']) - 1) / ((e['EBIT ($)'] / b['EBIT ($)']) - 1), 4)} "
+                               "(con impuesto proporcional coinciden con las fórmulas).")
+                else:
+                    df_b = pd.DataFrame([{"Partida": k.replace(" ($)", ""), "Monto ($)": v} for k, v in b.items()])
+                    mostrar_tabla(df_b, "estado_resultados_base.xlsx", "Base", "Estado de resultados base")
+                st.caption("Un GAT alto implica más oportunidad y más riesgo: las caídas de ventas se amplifican en la misma "
+                           "proporción. Conviene un GAO alto solo con ventas estables y crecientes.")
+        else:
+            st.info("Ingresa ventas, % de costos variables, costos fijos e intereses.")
 
     # ---------- Deuda vs patrimonio ----------
     with r3:
