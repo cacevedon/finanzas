@@ -358,6 +358,7 @@ modulo = st.sidebar.radio(
         "9. Presupuesto de Producción, Compras y Costos",
         "10. Control Presupuestario y Desviaciones",
         "11. Financiamiento y Capital de Trabajo",
+        "12. Riesgo, Portafolios y Estructura de Capital",
     ],
 )
 st.sidebar.markdown("---")
@@ -1645,6 +1646,8 @@ if modulo == "11. Financiamiento y Capital de Trabajo":
         n_alt = int(smart_num_input("Número de alternativas (1 a 4):", key="m11_n", is_currency=False))
         n_alt = max(0, min(n_alt, 4))
         horizonte = int(smart_num_input("Horizonte de uso de los fondos (meses):", key="m11_h", is_currency=False))
+        t_comp = smart_num_input("Tasa de impuesto corporativo (%, opcional: escudo tributario de los intereses):",
+                                 key="m11_tax", is_currency=False, is_percent=True) / 100.0
         tipos = ["Crédito con cuotas (francés)", "Crédito con interés mensual y capital al final",
                  "Factoring / descuento (interés anticipado)", "Línea de crédito (interés sobre lo usado)",
                  "Leasing (cuotas, opción de compra)",
@@ -1722,6 +1725,8 @@ if modulo == "11. Financiamiento y Capital de Trabajo":
                                "Intereses en todo el plazo ($)": intereses,
                                f"Costo en el horizonte ({meses_uso} m) ($)": int_horiz + comision,
                                "Costo total ($)": intereses + comision, "CAE (%)": cae,
+                               "CAE después de impuestos (%)": cae * (1 - t_comp),
+                               "Costo total después de impuestos ($)": (intereses + comision) * (1 - t_comp),
                                "Cuota / pago": cuota_txt, "Garantías / restricciones": garantia or "—"})
             for k, f in enumerate(flujos):
                 flujos_tab.append({"Alternativa": nombre, "Mes": k, "Flujo neto ($)": f})
@@ -1999,6 +2004,145 @@ if modulo == "11. Financiamiento y Capital de Trabajo":
                              f"→ efecto {'positivo' if roe > roe_sin else 'negativo'} (R {'>' if r > kd / 100 else '≤'} Kd).")
         else:
             st.info("Ingresa la deuda, el patrimonio y sus costos.")
+
+# =====================================================================
+# MÓDULO 12
+# =====================================================================
+if modulo == "12. Riesgo, Portafolios y Estructura de Capital":
+    st.header("Riesgo, Portafolios y Estructura de Capital")
+    r1, r2, r3 = st.tabs(["📊 Portafolio de dos activos (Markowitz)", "📈 CAPM y beta apalancada",
+                          "⚖️ Deuda vs. patrimonio"])
+
+    # ---------- Portafolio ----------
+    with r1:
+        st.latex(r"E(R_p)=w_1E(R_1)+w_2E(R_2) \qquad \sigma_p=\sqrt{w_1^2\sigma_1^2+w_2^2\sigma_2^2+2w_1w_2\rho\sigma_1\sigma_2}")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            e1 = smart_num_input("Retorno esperado activo 1 (%):", key="m12_e1", is_currency=False, is_percent=True) / 100.0
+            s1 = smart_num_input("Desviación estándar activo 1 (%):", key="m12_s1", is_currency=False, is_percent=True) / 100.0
+        with c2:
+            e2 = smart_num_input("Retorno esperado activo 2 (%):", key="m12_e2", is_currency=False, is_percent=True) / 100.0
+            s2 = smart_num_input("Desviación estándar activo 2 (%):", key="m12_s2", is_currency=False, is_percent=True) / 100.0
+        with c3:
+            rho_txt = st.text_input("Correlación ρ (entre −1 y 1):", value="", key="m12_rho")
+            w1 = smart_num_input("Peso del activo 1 (%):", key="m12_w1", is_currency=False, is_percent=True) / 100.0
+        rho = parse_latam_number(rho_txt) if rho_txt.strip() else None
+        if rho is not None and not -1 <= rho <= 1:
+            st.error("La correlación debe estar entre −1 y 1.")
+        elif rho is not None and (s1 > 0 or s2 > 0):
+            def port(w):
+                var = w ** 2 * s1 ** 2 + (1 - w) ** 2 * s2 ** 2 + 2 * w * (1 - w) * rho * s1 * s2
+                return w * e1 + (1 - w) * e2, math.sqrt(max(var, 0.0))
+            er, sp = port(w1)
+            den = s1 ** 2 + s2 ** 2 - 2 * rho * s1 * s2
+            w_min = min(1.0, max(0.0, (s2 ** 2 - rho * s1 * s2) / den)) if den > 0 else 0.5
+            er_m, sp_m = port(w_min)
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("E(Rp) con tus pesos", pct(er, 2))
+            m2.metric("σp con tus pesos", pct(sp, 2))
+            m3.metric("Peso activo 1 de mínima varianza", pct(w_min, 2))
+            m4.metric("σ mínima alcanzable", pct(sp_m, 2))
+            sp_lin = w1 * s1 + (1 - w1) * s2
+            st.write(f"• Reducción de riesgo por diversificación con tus pesos: **{pct(sp_lin - sp, 2)}** "
+                     f"(σ ponderada simple {pct(sp_lin, 2)} vs. σp {pct(sp, 2)})."
+                     + (" Con ρ = +1 no hay reducción: el riesgo es solo el promedio ponderado." if abs(rho - 1) < 1e-12 else ""))
+            front = pd.DataFrame([{"Peso activo 1 (%)": w / 20, "Peso activo 2 (%)": 1 - w / 20,
+                                   "Retorno esperado (%)": port(w / 20)[0], "Riesgo σ (%)": port(w / 20)[1]}
+                                  for w in range(0, 21)])
+            front["Eficiente"] = ["Sí" if r_ >= er_m - 1e-12 else "No (dominado)" for r_ in front["Retorno esperado (%)"]]
+            st.scatter_chart(front, x="Riesgo σ (%)", y="Retorno esperado (%)")
+            mostrar_tabla(front, "frontera_dos_activos.xlsx", "Frontera", "Combinaciones de riesgo y retorno")
+        else:
+            st.info("Ingresa retornos, desviaciones estándar y correlación.")
+
+    # ---------- CAPM ----------
+    with r2:
+        st.latex(r"K_e = R_f + \beta\,(R_m - R_f) \qquad \beta_L = \beta_U\left[1+(1-T)\frac{D}{E}\right]")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            rf = smart_num_input("Tasa libre de riesgo Rf (%):", key="m12_rf", is_currency=False, is_percent=True) / 100.0
+            rm = smart_num_input("Retorno de mercado Rm (%):", key="m12_rm", is_currency=False, is_percent=True) / 100.0
+        with c2:
+            beta_u = smart_num_input("Beta desapalancada βU (o beta de la acción):", key="m12_bu", is_currency=False)
+            t_c = smart_num_input("Tasa de impuesto (%):", key="m12_t", is_currency=False, is_percent=True) / 100.0
+        with c3:
+            d_e = smart_num_input("Razón deuda/patrimonio D/E (opcional):", key="m12_de", is_currency=False)
+        if beta_u > 0 and rm > 0:
+            beta_l = beta_u * (1 + (1 - t_c) * d_e)
+            ke = rf + beta_l * (rm - rf)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Prima de mercado (Rm − Rf)", pct(rm - rf, 2))
+            m2.metric("β apalancada", fmt_num(beta_l, 4))
+            m3.metric("Ke (CAPM)", pct(ke, 2))
+            tabla = pd.DataFrame([{"D/E": x / 4, "β apalancada": beta_u * (1 + (1 - t_c) * x / 4),
+                                   "Ke (%)": rf + beta_u * (1 + (1 - t_c) * x / 4) * (rm - rf)} for x in range(0, 13)])
+            mostrar_tabla(tabla, "beta_apalancamiento.xlsx", "Beta", "Efecto del apalancamiento en β y Ke")
+            st.caption("Al subir D/E con el riesgo operativo constante, β y Ke suben: los accionistas exigen más por el "
+                       "riesgo financiero. El CAPM solo premia el riesgo sistemático (β), no la volatilidad total.")
+        else:
+            st.info("Ingresa Rf, Rm y la beta.")
+
+    # ---------- Deuda vs patrimonio ----------
+    with r3:
+        st.caption("Compara el impacto de financiar con deuda o con nuevas acciones sobre la utilidad de los dueños "
+                   "actuales, el control, la cobertura de intereses y el riesgo.")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            monto_x = smart_num_input("Monto a financiar ($):", key="m12d_m")
+            ebit = smart_num_input("UAII / EBIT esperado después de la expansión ($):", key="m12d_ebit")
+        with c2:
+            i_d = smart_num_input("Tasa de la deuda anual (%):", key="m12d_i", is_currency=False, is_percent=True) / 100.0
+            int_prev = smart_num_input("Intereses de deuda ya existente ($/año):", key="m12d_ip")
+            t_x = smart_num_input("Tasa de impuesto (%):", key="m12d_t", is_currency=False, is_percent=True) / 100.0
+        with c3:
+            acc = smart_num_input("Acciones actuales (N°):", key="m12d_acc", is_currency=False)
+            ced = smart_num_input("% del capital cedido a nuevos inversionistas:", key="m12d_ced",
+                                  is_currency=False, is_percent=True) / 100.0
+            pat = smart_num_input("Patrimonio actual ($, opcional para ROE):", key="m12d_pat")
+        if monto_x > 0 and ebit != 0 and acc > 0 and 0 < ced < 1:
+            nuevas = acc * ced / (1 - ced)
+            int_d = int_prev + monto_x * i_d
+            def esc(eb, deuda):
+                inter = int_d if deuda else int_prev
+                uai = eb - inter
+                un = uai - max(uai, 0) * t_x
+                n_acc = acc if deuda else acc + nuevas
+                pat_f = (pat if deuda else pat + monto_x) if pat > 0 else float("nan")
+                return {"Intereses ($)": inter, "Utilidad antes de impuestos ($)": uai, "Utilidad neta ($)": un,
+                        "N° de acciones": n_acc, "UPA ($)": un / n_acc,
+                        "ROE (%)": un / pat_f if pat > 0 else float("nan"),
+                        "Cobertura de intereses (veces)": eb / inter if inter > 0 else float("nan"),
+                        "Control de los dueños actuales (%)": 1.0 if deuda else 1 - ced}
+            d_res, e_res = esc(ebit, True), esc(ebit, False)
+            comp = pd.DataFrame([{"Indicador": k, "Deuda": d_res[k], "Patrimonio (acciones)": e_res[k]} for k in d_res])
+            st.markdown("#### Comparación en el escenario esperado")
+            disp = comp.copy()
+            for col in ["Deuda", "Patrimonio (acciones)"]:
+                disp[col] = [fmt_currency(v) if "($)" in k else pct(v, 2) if "(%)" in k else fmt_num(v, 2)
+                             for k, v in zip(comp["Indicador"], comp[col])]
+            st.dataframe(disp, hide_index=True)
+            excel_download(comp, "Deuda vs patrimonio", "deuda_vs_patrimonio.xlsx",
+                           "📥 Descargar Excel (deuda_vs_patrimonio.xlsx)")
+            # punto de indiferencia en UPA
+            n_d, n_e = acc, acc + nuevas
+            ebit_ind = (n_e * int_d - n_d * int_prev) / (n_e - n_d)
+            st.write(f"• **Punto de indiferencia** (misma UPA con ambas opciones): EBIT = **{fmt_currency(ebit_ind)}**. "
+                     f"Sobre ese nivel conviene la deuda (apalancamiento positivo); bajo él, las acciones.")
+            st.write(f"• Nuevas acciones a emitir: **{fmt_num(nuevas, 2)}** · costo anual de la deuda después de impuestos: "
+                     f"**{pct(i_d * (1 - t_x), 2)}**")
+            escenarios = pd.DataFrame([{"Variación del EBIT (%)": f, "EBIT ($)": ebit * (1 + f),
+                                        "UPA con deuda ($)": esc(ebit * (1 + f), True)["UPA ($)"],
+                                        "UPA con acciones ($)": esc(ebit * (1 + f), False)["UPA ($)"],
+                                        "Cobertura con deuda (veces)": esc(ebit * (1 + f), True)["Cobertura de intereses (veces)"]}
+                                       for f in [-0.5, -0.3, -0.1, 0.0, 0.1, 0.3]])
+            mostrar_tabla(escenarios, "sensibilidad_ebit.xlsx", "Escenarios", "Sensibilidad al EBIT (riesgo financiero)")
+            cob = d_res["Cobertura de intereses (veces)"]
+            if not math.isnan(cob):
+                st.caption(f"Cobertura con deuda de {fmt_num(cob, 2)} veces: "
+                           + ("holgada (> 3)." if cob > 3 else "ajustada (1,5 a 3): riesgo ante caídas de ventas." if cob >= 1.5
+                              else "insuficiente (< 1,5): alto riesgo de no pago."))
+        else:
+            st.info("Ingresa monto, EBIT, acciones actuales y el % de capital a ceder.")
 
 st.markdown("---")
 st.caption("Plataforma de Simulación e Ingeniería Financiera")
