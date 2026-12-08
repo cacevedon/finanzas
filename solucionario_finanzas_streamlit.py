@@ -2010,9 +2010,11 @@ if modulo == "11. Financiamiento y Capital de Trabajo":
 # =====================================================================
 if modulo == "12. Riesgo, Portafolios y Estructura de Capital":
     st.header("Riesgo, Portafolios y Estructura de Capital")
-    r1, r2, r4, r5, r3, r6 = st.tabs(["📊 Portafolio de dos activos (Markowitz)", "📈 CAPM y beta apalancada",
-                                      "🏗️ WACC por escenarios", "🔧 Grados de apalancamiento (GAO, GAF, GAT)",
-                                      "⚖️ Deuda vs. patrimonio", "🎯 Estructura óptima (trade-off)"])
+    r1, r7, r2, r4, r5, r8, r3, r6 = st.tabs(["📊 Portafolio de dos activos (Markowitz)", "🧺 Portafolio de N activos",
+                                              "📈 CAPM y beta apalancada", "🏗️ WACC por escenarios",
+                                              "🔧 Grados de apalancamiento (GAO, GAF, GAT)",
+                                              "🧮 Escenarios de estructura (AF y EPS)",
+                                              "⚖️ Deuda vs. patrimonio", "🎯 Estructura óptima (trade-off)"])
 
     # ---------- Portafolio ----------
     with r1:
@@ -2055,6 +2057,154 @@ if modulo == "12. Riesgo, Portafolios y Estructura de Capital":
             mostrar_tabla(front, "frontera_dos_activos.xlsx", "Frontera", "Combinaciones de riesgo y retorno")
         else:
             st.info("Ingresa retornos, desviaciones estándar y correlación.")
+
+    # ---------- Portafolio N activos ----------
+    with r7:
+        st.latex(r"E(R_p)=\sum w_iE(R_i)\qquad \sigma_p^2=\sum_i\sum_j w_iw_j\rho_{ij}\sigma_i\sigma_j")
+        n_a = int(smart_num_input("Número de activos (2 a 6):", key="m12n_n", is_currency=False))
+        n_a = max(0, min(n_a, 6))
+        if n_a >= 2:
+            st.markdown("**Activos** (retorno y σ en %)")
+            ed_a = st.data_editor(pd.DataFrame({"Activo": [f"Activo {k}" for k in range(1, n_a + 1)],
+                                                "Retorno esperado (%)": [0.0] * n_a, "σ (%)": [0.0] * n_a,
+                                                "Peso propuesto (%)": [0.0] * n_a}),
+                                  hide_index=True, num_rows="fixed", key=f"m12n_a_{n_a}").fillna(0)
+            nombres = [str(x) for x in ed_a["Activo"]]
+            st.markdown("**Correlaciones entre pares** (completa el triángulo superior; la diagonal es 1)")
+            pares = [(i, j) for i in range(n_a) for j in range(i + 1, n_a)]
+            ed_c = st.data_editor(pd.DataFrame({"Par": [f"{nombres[i]} – {nombres[j]}" for i, j in pares],
+                                                "ρ": [0.0] * len(pares)}),
+                                  hide_index=True, num_rows="fixed", disabled=["Par"], key=f"m12n_c_{n_a}").fillna(0)
+            mu = ed_a["Retorno esperado (%)"].to_numpy(dtype=float) / 100.0
+            sg = ed_a["σ (%)"].to_numpy(dtype=float) / 100.0
+            rho_m = [[1.0 if i == j else 0.0 for j in range(n_a)] for i in range(n_a)]
+            for (i, j), r_ in zip(pares, ed_c["ρ"]):
+                rho_m[i][j] = rho_m[j][i] = float(r_)
+            if (sg > 0).all() and all(-1 <= float(r_) <= 1 for r_ in ed_c["ρ"]):
+                cov = [[rho_m[i][j] * sg[i] * sg[j] for j in range(n_a)] for i in range(n_a)]
+                def stats(w):
+                    e = sum(w[i] * mu[i] for i in range(n_a))
+                    v = sum(w[i] * w[j] * cov[i][j] for i in range(n_a) for j in range(n_a))
+                    return e, math.sqrt(max(v, 0.0))
+                paso = 0.02 if n_a <= 4 else 0.05
+                k_max = int(round(1 / paso))
+                def grid(n, k):
+                    if n == 1:
+                        yield (k,)
+                        return
+                    for a in range(k + 1):
+                        for rest in grid(n - 1, k - a):
+                            yield (a,) + rest
+                carteras = []
+                for comb in grid(n_a, k_max):
+                    w = [c * paso for c in comb]
+                    e, sd = stats(w)
+                    carteras.append((w, e, sd))
+                w_mv, e_mv, s_mv = min(carteras, key=lambda x: x[2])
+                pesos_p = ed_a["Peso propuesto (%)"].to_numpy(dtype=float) / 100.0
+                m1, m2 = st.columns(2)
+                m1.metric("Mínima varianza: retorno", pct(e_mv, 2))
+                m2.metric("Mínima varianza: σ", pct(s_mv, 2))
+                st.write("• Pesos de mínima varianza: " + ", ".join(f"{nombres[i]} {pct(w_mv[i], 0)}" for i in range(n_a)))
+                if abs(pesos_p.sum() - 1) < 1e-6:
+                    e_p, s_p = stats(list(pesos_p))
+                    s_lin = float((pesos_p * sg).sum())
+                    st.success(f"Cartera propuesta: E(Rp) = **{pct(e_p, 2)}**, σp = **{pct(s_p, 2)}** "
+                               f"(sin diversificar sería {pct(s_lin, 2)}: reducción de {pct(s_lin - s_p, 2)}).")
+                    dom = [nombres[i] for i in range(n_a) if mu[i] <= e_p + 1e-12 and sg[i] > s_p]
+                    if dom:
+                        st.write("• La cartera domina a: " + ", ".join(dom) + " (igual o más retorno con menos riesgo).")
+                elif pesos_p.sum() > 0:
+                    st.warning(f"Los pesos propuestos suman {pct(pesos_p.sum(), 0)}; deben sumar 100%.")
+                objetivo = smart_num_input("Retorno objetivo para la cartera eficiente (%):", key="m12n_obj",
+                                           is_currency=False, is_percent=True) / 100.0
+                if objetivo > 0:
+                    cand = [c for c in carteras if c[1] >= objetivo - 1e-9]
+                    if cand:
+                        w_o, e_o, s_o = min(cand, key=lambda x: x[2])
+                        st.info(f"Cartera eficiente para ≥ {pct(objetivo, 2)}: " +
+                                ", ".join(f"{nombres[i]} {pct(w_o[i], 0)}" for i in range(n_a)) +
+                                f" → E(Rp) {pct(e_o, 2)}, σp {pct(s_o, 2)}")
+                    else:
+                        st.warning("Ningún activo ni combinación alcanza ese retorno.")
+                ef = {}
+                for w, e, sd in carteras:
+                    clave = round(e, 3)
+                    if clave not in ef or sd < ef[clave][2]:
+                        ef[clave] = (w, e, sd)
+                front = pd.DataFrame([{**{f"Peso {nombres[i]} (%)": w[i] for i in range(n_a)},
+                                       "Retorno esperado (%)": e, "Riesgo σ (%)": sd}
+                                      for w, e, sd in sorted(ef.values(), key=lambda x: x[1]) if e >= e_mv - 1e-12])
+                st.scatter_chart(front, x="Riesgo σ (%)", y="Retorno esperado (%)")
+                mostrar_tabla(front, "frontera_eficiente.xlsx", "Frontera",
+                              f"Frontera eficiente (rejilla de pesos cada {pct(paso, 0)})")
+                st.caption("Interpretación de 'correlación' por activo en un enunciado: si el caso da un solo ρ por "
+                           "instrumento, decláralo como supuesto y asígnalo a un par (ej. bonos–acciones).")
+            else:
+                st.info("Completa retornos, σ (mayores a 0) y correlaciones entre −1 y 1.")
+        else:
+            st.info("Indica el número de activos.")
+
+    # ---------- Escenarios AF y EPS ----------
+    with r8:
+        st.latex(r"AF = \frac{EBIT}{EBIT - I}\qquad EPS = \frac{(EBIT - I)(1-T)}{N^{\circ}\ acciones}")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            ebit_e = smart_num_input("EBIT ($):", key="m12e_ebit")
+        with c2:
+            t_e = smart_num_input("Tasa de impuesto (%):", key="m12e_t", is_currency=False, is_percent=True) / 100.0
+        with c3:
+            n_e = int(smart_num_input("Número de escenarios (1 a 6):", key="m12e_n", is_currency=False))
+        unidad = st.selectbox("Unidades de las acciones respecto del dinero:",
+                              ["Mismas unidades (EPS directo)", "Dinero en millones y acciones en miles (EPS × 1.000)",
+                               "Dinero en millones y acciones en millones"], key="m12e_u")
+        factor = 1000.0 if "miles" in unidad else 1.0
+        n_e = max(0, min(n_e, 6))
+        if n_e > 0:
+            ed_e = st.data_editor(pd.DataFrame({"Escenario": [chr(65 + k) for k in range(n_e)],
+                                                "Deuda ($)": [0.0] * n_e, "Tasa de interés (%)": [0.0] * n_e,
+                                                "N° de acciones": [0.0] * n_e, "Patrimonio ($, opcional)": [0.0] * n_e}),
+                                  hide_index=True, num_rows="fixed", key=f"m12e_ed_{n_e}").fillna(0)
+            caida_e = smart_num_input("Caída del EBIT para prueba de estrés (%, opcional):", key="m12e_c",
+                                      is_currency=False, is_percent=True) / 100.0
+            if ebit_e > 0 and (ed_e["N° de acciones"] > 0).all():
+                filas = []
+                for _, r in ed_e.iterrows():
+                    i_ = r["Deuda ($)"] * r["Tasa de interés (%)"] / 100.0
+                    for etiqueta, eb in [("Base", ebit_e)] + ([("Estrés", ebit_e * (1 - caida_e))] if caida_e > 0 else []):
+                        uai = eb - i_
+                        un = uai - max(uai, 0) * t_e
+                        filas.append({"Escenario": r["Escenario"], "Caso": etiqueta, "EBIT ($)": eb, "Intereses ($)": i_,
+                                      "UAI ($)": uai, "Impuesto ($)": uai - un, "Utilidad neta ($)": un,
+                                      "N° de acciones": r["N° de acciones"],
+                                      "EPS ($ por acción)": un / r["N° de acciones"] * factor,
+                                      "AF (veces)": eb / uai if uai > 0 else float("nan"),
+                                      "Cobertura de intereses (veces)": eb / i_ if i_ > 0 else float("nan"),
+                                      "ROE (%)": un / r["Patrimonio ($, opcional)"] if r["Patrimonio ($, opcional)"] > 0 else float("nan")})
+                df_e = pd.DataFrame(filas)
+                disp = df_e.copy()
+                for col in disp.columns:
+                    if col.endswith("($)"):
+                        disp[col] = disp[col].apply(fmt_currency)
+                    elif col.endswith("(%)"):
+                        disp[col] = disp[col].apply(lambda x: pct(x, 2))
+                    elif col in ("EPS ($ por acción)",):
+                        disp[col] = disp[col].apply(lambda x: fmt_currency(round(x, 2)))
+                    elif col in ("AF (veces)", "Cobertura de intereses (veces)", "N° de acciones"):
+                        disp[col] = disp[col].apply(lambda x: fmt_num(x, 4))
+                st.markdown("#### AF y EPS por escenario")
+                st.dataframe(disp, hide_index=True)
+                excel_download(df_e, "AF y EPS", "af_eps_escenarios.xlsx", "📥 Descargar Excel (af_eps_escenarios.xlsx)")
+                base = df_e[df_e["Caso"] == "Base"]
+                st.bar_chart(base.set_index("Escenario")[["EPS ($ por acción)"]])
+                if caida_e > 0:
+                    st.caption("Compara la variación del EPS entre Base y Estrés: cuanto mayor el AF, más cae el EPS "
+                               "(la deuda amplifica en ambos sentidos).")
+                st.caption("Cobertura > 3 veces: holgada; 1,5–3: ajustada; < 1,5: riesgo de insolvencia.")
+            else:
+                st.info("Ingresa el EBIT y el número de acciones de cada escenario.")
+        else:
+            st.info("Indica el número de escenarios.")
 
     # ---------- CAPM ----------
     with r2:
